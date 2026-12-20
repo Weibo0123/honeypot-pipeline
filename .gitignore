@@ -1,0 +1,9 @@
+logs/
+*.json
+*.json.*
+!sample_logs/*.json
+dashboard.html
+latest.txt
+pull.log
+*.tmp
+.ssh/
