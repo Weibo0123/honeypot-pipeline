@@ -102,7 +102,8 @@ h2{margin:0 0 12px;font-size:14px;font-weight:600;color:var(--mut);text-transfor
 .bar{background:var(--grid);border-radius:3px;height:10px} .bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
 .num{text-align:right;font-variant-numeric:tabular-nums} .num small{display:block;font-size:11px;color:var(--mut)}
 .note{color:var(--mut);font-size:12px;margin:-6px 0 10px} .empty{color:var(--mut)}
-.tl rect{fill:var(--acc)} .tl text{fill:var(--mut);font-size:11px} .tl .glbl{fill:var(--acc);font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.tl rect{fill:var(--acc)} .tl text{fill:var(--mut);font-size:11px} .tl .glbl{fill:var(--acc);font-family:ui-monospace,Menlo,monospace;font-size:12px} .tl .grid{stroke:var(--grid);stroke-width:1}
+.tl{display:block;width:100%;max-width:1100px}
 a.tag{color:var(--acc)}
 table{width:100%;border-collapse:collapse} th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--grid);vertical-align:top}
 th{color:var(--mut);font-weight:600;font-size:12px} td.n{text-align:right;font-variant-numeric:tabular-nums}
@@ -342,29 +343,45 @@ def parse_ts(t):
 
 def gantt(members):
     rows = sorted(members, key=lambda ip: ipinfo[ip]["first"])
-    t0 = min(parse_ts(ipinfo[ip]["first"]) for ip in rows)
+    t0 = min(parse_ts(ipinfo[ip]["first"]) for ip in rows).replace(minute=0, second=0)
     t1 = max(parse_ts(ipinfo[ip]["last"]) for ip in rows)
-    span = max((t1 - t0).total_seconds(), 60)
-    W, L, R, RH = 900, 150, 70, 20
-    H = RH * len(rows) + 30
-    top = max(ipinfo[ip]["events"] for ip in rows)
-    out = [f'<svg viewBox="0 0 {W} {H}" class="tl" role="img" aria-label="When each IP was active">']
+    span_h = max((t1 - t0).total_seconds() / 3600, 1)
+    step = max(1, int(span_h // 150) + (1 if span_h % 150 else 0)) if span_h > 150 else 1
+    nb = int(span_h // step) + 1
+    W, L, R, RH = 1000, 140, 70, 18
+    cw = (W - L - R) / nb
+    buckets = {}
+    peak = 1
+    for ip in rows:
+        c = Counter(int((parse_ts(e["timestamp"]) - t0).total_seconds() // (3600 * step)) for e in by_src[ip])
+        buckets[ip] = c
+        peak = max(peak, max(c.values()))
+    H = RH * len(rows) + 34
+    out = [f'<svg viewBox="0 0 {W} {H}" class="tl gantt" role="img" aria-label="When each IP was active">']
     for i, ip in enumerate(rows):
         d = ipinfo[ip]
-        a = (parse_ts(d["first"]) - t0).total_seconds() / span
-        b = (parse_ts(d["last"]) - t0).total_seconds() / span
-        x = L + a * (W - L - R)
-        w = max((b - a) * (W - L - R), 3)
         y = i * RH + 4
-        op = 0.35 + 0.65 * d["events"] / top
-        out.append(f'<a href="../ip/{ip_slug(ip)}.html"><text x="0" y="{y + 12}" class="glbl">{html.escape(ip)}</text></a>'
-                   f'<rect x="{x:.1f}" y="{y}" width="{w:.1f}" height="{RH - 6}" rx="3" style="opacity:{op:.2f}">'
-                   f'<title>{html.escape(ip)}: {hhmm(d["first"])} → {hhmm(d["last"])} UTC, {d["events"]:,} events, {d["logins"]:,} logins</title></rect>'
-                   f'<text x="{min(x + w + 6, W - R + 4):.1f}" y="{y + 12}">{d["logins"]:,}</text>')
-    yb = RH * len(rows) + 22
-    out.append(f'<text x="{L}" y="{yb}">{hhmm(t0.isoformat())}</text>'
-               f'<text x="{W - R}" y="{yb}" text-anchor="end">{hhmm(t1.isoformat())} UTC</text></svg>')
-    return '<p class="note">One row per IP, from first to last seen; darker = more events; number = login attempts.</p>' + "".join(out)
+        out.append(f'<a href="../ip/{ip_slug(ip)}.html"><text x="0" y="{y + 11}" class="glbl">{html.escape(ip)}</text></a>'
+                   f'<line x1="{L}" x2="{W - R}" y1="{y + 6}" y2="{y + 6}" class="grid"/>')
+        for b, n in sorted(buckets[ip].items()):
+            x = L + b * cw
+            op = 0.25 + 0.75 * (n / peak) ** 0.5
+            bt = t0 + timedelta(hours=b * step)
+            out.append(f'<rect x="{x:.1f}" y="{y}" width="{max(cw - 1, 1.5):.1f}" height="{RH - 6}" rx="2" style="opacity:{op:.2f}">'
+                       f'<title>{html.escape(ip)} · {bt.strftime("%Y-%m-%d %H:00")} UTC · {n:,} events</title></rect>')
+        out.append(f'<text x="{W - R + 8}" y="{y + 11}">{d["logins"]:,}</text>')
+    yb = RH * len(rows) + 24
+    ticks = 6 if nb > 6 else nb
+    for k in range(ticks + 1):
+        b = round(k * (nb - 1) / max(ticks, 1))
+        x = L + b * cw
+        tt = t0 + timedelta(hours=b * step)
+        anchor = "start" if k == 0 else ("end" if k == ticks else "middle")
+        out.append(f'<text x="{x if k < ticks else x + cw:.1f}" y="{yb}" text-anchor="{anchor}">{tt.strftime("%m-%d %H:00")}</text>')
+    out.append(f'<text x="{W - R + 8}" y="{yb}">logins</text></svg>')
+    unit = "hour" if step == 1 else f"{step} hours"
+    return (f'<p class="note">One row per IP; each block = 1 {unit} with activity (darker = more events). '
+            'Hover a block for details; number on the right = login attempts.</p>' + "".join(out))
 
 def member_table(members):
     rows = sorted(members, key=lambda ip: ipinfo[ip]["first"])
