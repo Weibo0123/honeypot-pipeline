@@ -555,11 +555,11 @@ body = (stats + "<main>"
         + card("Protocols", NOTE + bars(protos, unit=" IPs", sub=protos_s, sub_unit=" sessions"))
         + card("SSH client versions", NOTE + bars(clients, maxlen=50, unit=" IPs", sub=clients_s, sub_unit=" sessions"))
         + card("SSH client fingerprints (hassh)", NOTE + bars(hassh, maxlen=34, unit=" IPs", sub=hassh_s, sub_unit=" sessions", link=link_tool))
+        + card("Largest network families", '<p class="note">IPs from the same /24 block; small number = events.</p>'
+               + bars(net_size, maxlen=40, unit=" IPs", sub=net_events, sub_unit=" events", link=link_net))
         + card(f"Known sources ({len(research_ips)} research · {len(tor_ips)} Tor exit)",
                '<p class="note">Research scanners matched by verified reverse DNS, address block or self-identification; '
                'Tor exits from the official exit list.</p>' + bars(known, n=30, link=link_ip, after=after_ip, unit=" events"), wide=True)
-        + card("Largest network families", '<p class="note">IPs from the same /24 block; small number = events.</p>'
-               + bars(net_size, maxlen=40, unit=" IPs", sub=net_events, sub_unit=" events", link=link_net))
         + card("Commands typed by attackers (links defanged)", bars(cmds, n=15, maxlen=90), wide=True)
         + "</main>")
 write(OUT, page("Honeypot dashboard", head, body, refresh=True))
