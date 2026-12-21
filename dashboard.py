@@ -111,7 +111,7 @@ main{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:1
 h2{margin:0 0 12px;font-size:14px;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
 .row{display:grid;grid-template-columns:minmax(0,45%) 1fr 92px;gap:10px;align-items:center;margin:5px 0}
 .lbl,.mono,td.m{font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
-.lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} h1.mono{font-size:24px}
+.lbl{display:flex;align-items:center;gap:2px;min-width:0} .lbl .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0} .lbl .b{flex-shrink:0;display:flex} h1.mono{font-size:24px}
 .bar{background:var(--grid);border-radius:3px;height:10px} .bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
 .num{text-align:right;font-variant-numeric:tabular-nums} .num small{display:block;font-size:11px;color:var(--mut)}
 .note{color:var(--mut);font-size:12px;margin:-6px 0 10px} .empty{color:var(--mut)}
@@ -146,8 +146,7 @@ def bars(counter, n=10, maxlen=40, unit="", sub=None, sub_unit="", link=None, af
         href = link(label) if link else None
         if href:
             text = f'<a href="{href}">{text}</a>'
-        if after:
-            text += after(label)
+        text = f'<span class="t">{text}</span>' + (f'<span class="b">{after(label)}</span>' if after else "")
         rows.append(f'<div class="row"><span class="lbl" title="{clean(label, 200)}">{text}</span>'
                     f'<span class="bar"><i style="width:{w}%"></i></span><span class="num">{v:,}{plural(unit, v)}'
                     + (f'<small>{sub[label]:,}{plural(sub_unit, sub[label])}</small>' if sub is not None else "")
@@ -558,7 +557,7 @@ body = (stats + "<main>"
         + card("SSH client fingerprints (hassh)", NOTE + bars(hassh, maxlen=34, unit=" IPs", sub=hassh_s, sub_unit=" sessions", link=link_tool))
         + card(f"Known sources ({len(research_ips)} research · {len(tor_ips)} Tor exit)",
                '<p class="note">Research scanners matched by verified reverse DNS, address block or self-identification; '
-               'Tor exits from the official exit list.</p>' + bars(known, n=20, link=link_ip, after=after_ip, unit=" events"))
+               'Tor exits from the official exit list.</p>' + bars(known, n=30, link=link_ip, after=after_ip, unit=" events"), wide=True)
         + card("Largest network families", '<p class="note">IPs from the same /24 block; small number = events.</p>'
                + bars(net_size, maxlen=40, unit=" IPs", sub=net_events, sub_unit=" events", link=link_net))
         + card("Commands typed by attackers (links defanged)", bars(cmds, n=15, maxlen=90), wide=True)
