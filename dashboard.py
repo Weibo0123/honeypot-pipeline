@@ -6,6 +6,7 @@ LOG_DIR = sys.argv[1] if len(sys.argv) > 1 else "/srv/cowrie/var/log/cowrie"
 OUT = sys.argv[2] if len(sys.argv) > 2 else "dashboard.html"
 OUT_DIR = os.path.dirname(os.path.abspath(OUT))
 IP_DIR = os.path.join(OUT_DIR, "ip")
+FAM_DIR = os.path.join(OUT_DIR, "families")
 MAX_SESSIONS_SHOWN = 100
 
 def clean(s, n=60):
@@ -101,7 +102,8 @@ h2{margin:0 0 12px;font-size:14px;font-weight:600;color:var(--mut);text-transfor
 .bar{background:var(--grid);border-radius:3px;height:10px} .bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
 .num{text-align:right;font-variant-numeric:tabular-nums} .num small{display:block;font-size:11px;color:var(--mut)}
 .note{color:var(--mut);font-size:12px;margin:-6px 0 10px} .empty{color:var(--mut)}
-.tl rect{fill:var(--acc)} .tl text{fill:var(--mut);font-size:11px}
+.tl rect{fill:var(--acc)} .tl text{fill:var(--mut);font-size:11px} .tl .glbl{fill:var(--acc);font-family:ui-monospace,Menlo,monospace;font-size:12px}
+a.tag{color:var(--acc)}
 table{width:100%;border-collapse:collapse} th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--grid);vertical-align:top}
 th{color:var(--mut);font-weight:600;font-size:12px} td.n{text-align:right;font-variant-numeric:tabular-nums}
 .ok{color:var(--ok);font-weight:600} .tag{display:inline-block;background:var(--grid);border-radius:4px;padding:1px 6px;margin:1px 2px;font-size:12px}
@@ -170,6 +172,45 @@ by_src = defaultdict(list)
 for e in events:
     by_src[e["src_ip"]].append(e)
 
+def net_of(ip):
+    try:
+        a = ipaddress.ip_address(str(ip))
+    except ValueError:
+        return None
+    return str(ipaddress.ip_network(f"{a}/{24 if a.version == 4 else 48}", strict=False))
+
+net_slug = lambda n: "net-" + n.replace("/", "_").replace(":", "_").replace(".", "-")
+HASSH_RE = re.compile(r"^[0-9a-f]{32}$")
+
+ipinfo = {}
+for ip, evs in by_src.items():
+    if not ip_slug(ip):
+        continue
+    ipinfo[ip] = {
+        "events": len(evs),
+        "logins": sum(1 for e in evs if e.get("eventid") in ("cowrie.login.failed", "cowrie.login.success")),
+        "ok": sum(1 for e in evs if e.get("eventid") == "cowrie.login.success"),
+        "tun": sum(1 for e in evs if e.get("eventid") == "cowrie.direct-tcpip.request"),
+        "cmd": sum(1 for e in evs if e.get("eventid") == "cowrie.command.input"),
+        "first": evs[0]["timestamp"], "last": evs[-1]["timestamp"],
+        "hassh": {e["hassh"] for e in evs if e.get("hassh") and HASSH_RE.match(str(e["hassh"]))},
+        "proto": {e.get("protocol") for e in evs if e.get("protocol")},
+    }
+
+nets = defaultdict(list)
+for ip in ipinfo:
+    n = net_of(ip)
+    if n:
+        nets[n].append(ip)
+nets = {n: m for n, m in nets.items() if len(m) >= 2}
+ip_net = {ip: n for n, m in nets.items() for ip in m}
+
+tools = defaultdict(list)
+for ip, d in ipinfo.items():
+    for h in d["hassh"]:
+        tools[h].append(ip)
+tools = {h: m for h, m in tools.items() if len(m) >= 2}
+
 def ip_page(ip, evs):
     sessions = defaultdict(list)
     for e in evs:
@@ -191,7 +232,15 @@ def ip_page(ip, evs):
             return '<span class="empty">—</span>'
         return "".join(f'<span class="tag mono">{clean(k, maxlen)} ×{v}</span>' for k, v in counter.most_common(n))
 
-    ident = (f'<table><tr><th>Protocols</th><td>{tags(prot)}</td></tr>'
+    fam = []
+    if ip in ip_net:
+        n = ip_net[ip]
+        fam.append(f'<a class="tag mono" href="../families/{net_slug(n)}.html">network {html.escape(n)} · {len(nets[n])} IPs</a>')
+    for h in sorted(ipinfo.get(ip, {}).get("hassh", ())):
+        if h in tools:
+            fam.append(f'<a class="tag mono" href="../families/hassh-{h}.html">tool {h[:12]}… · {len(tools[h])} IPs</a>')
+    fam_html = "".join(fam) or '<span class="empty">none (works alone so far)</span>'
+    ident = (f'<table><tr><th>Families</th><td>{fam_html}</td></tr><tr><th>Protocols</th><td>{tags(prot)}</td></tr>'
              f'<tr><th>Client versions</th><td>{tags(vers)}</td></tr>'
              f'<tr><th>hassh</th><td>{tags(hs)}</td></tr>'
              f'<tr><th>Public keys offered</th><td>{tags(kfp, n=20)}</td></tr></table>')
@@ -288,13 +337,123 @@ idx_body = ('<main>' + card("Every IP, busiest first",
             wide=True) + '</main>')
 write(os.path.join(IP_DIR, "index.html"), page("All IPs — honeypot", idx_head, idx_body))
 
+def parse_ts(t):
+    return datetime.strptime(t[:19], "%Y-%m-%dT%H:%M:%S")
+
+def gantt(members):
+    rows = sorted(members, key=lambda ip: ipinfo[ip]["first"])
+    t0 = min(parse_ts(ipinfo[ip]["first"]) for ip in rows)
+    t1 = max(parse_ts(ipinfo[ip]["last"]) for ip in rows)
+    span = max((t1 - t0).total_seconds(), 60)
+    W, L, R, RH = 900, 150, 70, 20
+    H = RH * len(rows) + 30
+    top = max(ipinfo[ip]["events"] for ip in rows)
+    out = [f'<svg viewBox="0 0 {W} {H}" class="tl" role="img" aria-label="When each IP was active">']
+    for i, ip in enumerate(rows):
+        d = ipinfo[ip]
+        a = (parse_ts(d["first"]) - t0).total_seconds() / span
+        b = (parse_ts(d["last"]) - t0).total_seconds() / span
+        x = L + a * (W - L - R)
+        w = max((b - a) * (W - L - R), 3)
+        y = i * RH + 4
+        op = 0.35 + 0.65 * d["events"] / top
+        out.append(f'<a href="../ip/{ip_slug(ip)}.html"><text x="0" y="{y + 12}" class="glbl">{html.escape(ip)}</text></a>'
+                   f'<rect x="{x:.1f}" y="{y}" width="{w:.1f}" height="{RH - 6}" rx="3" style="opacity:{op:.2f}">'
+                   f'<title>{html.escape(ip)}: {hhmm(d["first"])} → {hhmm(d["last"])} UTC, {d["events"]:,} events, {d["logins"]:,} logins</title></rect>'
+                   f'<text x="{min(x + w + 6, W - R + 4):.1f}" y="{y + 12}">{d["logins"]:,}</text>')
+    yb = RH * len(rows) + 22
+    out.append(f'<text x="{L}" y="{yb}">{hhmm(t0.isoformat())}</text>'
+               f'<text x="{W - R}" y="{yb}" text-anchor="end">{hhmm(t1.isoformat())} UTC</text></svg>')
+    return '<p class="note">One row per IP, from first to last seen; darker = more events; number = login attempts.</p>' + "".join(out)
+
+def member_table(members):
+    rows = sorted(members, key=lambda ip: ipinfo[ip]["first"])
+    body = "".join(
+        f'<tr><td class="m"><a href="../ip/{ip_slug(ip)}.html">{html.escape(ip)}</a></td><td class="n">{ipinfo[ip]["events"]:,}</td>'
+        f'<td class="n">{ipinfo[ip]["logins"]:,}</td><td class="n">{"<span class=ok>" + str(ipinfo[ip]["ok"]) + "</span>" if ipinfo[ip]["ok"] else 0}</td>'
+        f'<td class="n">{ipinfo[ip]["tun"]}</td><td>{html.escape(",".join(sorted(ipinfo[ip]["proto"])) or "—")}</td>'
+        f'<td class="m">{hhmm(ipinfo[ip]["first"])}</td><td class="m">{hhmm(ipinfo[ip]["last"])}</td></tr>' for ip in rows)
+    return ('<div class="scroll"><table><tr><th>IP</th><th class="n">Events</th><th class="n">Logins</th><th class="n">Success</th>'
+            f'<th class="n">Tunnels</th><th>Proto</th><th>First seen</th><th>Last seen</th></tr>{body}</table></div>')
+
+def family_page(title, subtitle, members, extra_html):
+    evs = [e for ip in members for e in by_src[ip]]
+    lg = [e for e in evs if e.get("eventid") in ("cowrie.login.failed", "cowrie.login.success")]
+    fu = Counter(str(e.get("username", "")) for e in lg)
+    fp = Counter(str(e.get("password", "")) for e in lg)
+    fv = Counter(ver(e) for e in evs if e.get("version"))
+    first_ = min(ipinfo[ip]["first"] for ip in members)
+    last_ = max(ipinfo[ip]["last"] for ip in members)
+    head = (f'<header><p><a href="../{html.escape(os.path.basename(OUT))}">← Dashboard</a> · <a href="index.html">All families</a> · '
+            f'<a href="../ip/index.html">All IPs</a></p><h1 class="mono">{title}</h1><p>{subtitle} · active {hhmm(first_)} → {hhmm(last_)} UTC</p></header>')
+    stats = stat_row([("IPs", len(members)), ("Events", len(evs)), ("Login attempts", len(lg)),
+                      ("Successful logins", sum(ipinfo[ip]["ok"] for ip in members)),
+                      ("Tunnel requests", sum(ipinfo[ip]["tun"] for ip in members))])
+    body = (stats + "<main>" + card("Who was active when", gantt(members), wide=True)
+            + card("Members (in order of first appearance)", member_table(members), wide=True)
+            + extra_html
+            + card("Top usernames (family total)", bars(fu, unit=" tries"))
+            + card("Top passwords (family total)", bars(fp, unit=" tries"))
+            + card("SSH client versions", bars(fv, maxlen=50, unit=" sessions"))
+            + "</main>")
+    return page(f"{title} — honeypot", head, body)
+
+def tag_list(items):
+    return "".join(items) or '<span class="empty">—</span>'
+
+os.makedirs(FAM_DIR, exist_ok=True)
+for n, members in nets.items():
+    hs = Counter(h for ip in members for h in ipinfo[ip]["hassh"])
+    tool_tags = tag_list(
+        (f'<a class="tag mono" href="hassh-{h}.html">{h} · {c} IPs here</a>' if h in tools
+         else f'<span class="tag mono">{h} · {c} IP</span>') for h, c in hs.most_common())
+    extra = card("Tools (hassh) used by this network", tool_tags)
+    write(os.path.join(FAM_DIR, f"{net_slug(n)}.html"),
+          family_page(html.escape(n), "Network family: IPs in the same address block", members, extra))
+
+for h, members in tools.items():
+    spread = Counter(net_of(ip) for ip in members)
+    net_tags = tag_list(
+        (f'<a class="tag mono" href="{net_slug(nn)}.html">{html.escape(nn)} · {c} IPs</a>' if nn in nets
+         else f'<span class="tag mono">{html.escape(str(nn))} · {c} IP</span>') for nn, c in spread.most_common())
+    extra = card(f"Spread across {len(spread)} network(s)", net_tags)
+    write(os.path.join(FAM_DIR, f"hassh-{h}.html"),
+          family_page(h, "Tool family: IPs using the same SSH client fingerprint (hassh)", members, extra))
+
+def fam_rows(items, href, label):
+    return "".join(
+        f'<tr><td class="m"><a href="{href(k)}">{label(k)}</a></td><td class="n">{len(m)}</td>'
+        f'<td class="n">{sum(ipinfo[ip]["events"] for ip in m):,}</td><td class="n">{sum(ipinfo[ip]["logins"] for ip in m):,}</td>'
+        f'<td class="n">{sum(ipinfo[ip]["ok"] for ip in m)}</td><td class="n">{sum(ipinfo[ip]["tun"] for ip in m)}</td>'
+        f'<td class="m">{hhmm(min(ipinfo[ip]["first"] for ip in m))}</td><td class="m">{hhmm(max(ipinfo[ip]["last"] for ip in m))}</td></tr>'
+        for k, m in items)
+
+FAM_HEAD = ('<tr><th>Family</th><th class="n">IPs</th><th class="n">Events</th><th class="n">Logins</th>'
+            '<th class="n">Success</th><th class="n">Tunnels</th><th>First seen</th><th>Last seen</th></tr>')
+by_size = lambda d: sorted(d.items(), key=lambda kv: (-len(kv[1]), -sum(ipinfo[ip]["events"] for ip in kv[1])))
+fam_head = (f'<header><p><a href="../{html.escape(os.path.basename(OUT))}">← Dashboard</a> · <a href="../ip/index.html">All IPs</a></p>'
+            f'<h1>Attacker families</h1><p>{len(nets)} network families · {len(tools)} tool families · generated {gen}</p></header>')
+fam_body = ('<main>'
+            + card("Network families (same /24, or /48 for IPv6)",
+                   '<p class="note">Several IPs from one address block usually means one operator renting neighbouring servers.</p>'
+                   f'<div class="scroll"><table>{FAM_HEAD}{fam_rows(by_size(nets), lambda n: net_slug(n) + ".html", html.escape)}</table></div>', wide=True)
+            + card("Tool families (same hassh)",
+                   '<p class="note">The same SSH client fingerprint on many IPs means the same attack tool, possibly the same botnet.</p>'
+                   f'<div class="scroll"><table>{FAM_HEAD}{fam_rows(by_size(tools), lambda h: "hassh-" + h + ".html", lambda h: h)}</table></div>', wide=True)
+            + '</main>')
+write(os.path.join(FAM_DIR, "index.html"), page("Attacker families — honeypot", fam_head, fam_body))
+
 NOTE_TRIES = '<p class="note">Ranked by total tries; small number = how many different IPs tried it.</p>'
 NOTE = '<p class="note">Ranked by how many different IPs did it; small number = total.</p>'
 link_ip = ip_href("ip/")
+link_net = lambda n: f"families/{net_slug(n)}.html" if n in nets else None
+link_tool = lambda h: f"families/hassh-{h}.html" if h in tools else None
+net_size = Counter({n: len(m) for n, m in nets.items()})
+net_events = Counter({n: sum(ipinfo[ip]["events"] for ip in m) for n, m in nets.items()})
 stats = stat_row([("Unique IPs", len(ips)), ("Sessions", len(seen)), ("Login attempts", len(logins)),
                   ("Successful logins", len(success)), ("Tunnel requests", len(tun)), ("Commands typed", sum(cmds.values()))])
 head = (f'<header><h1>Honeypot dashboard</h1><p>Data {first} → {last} UTC · generated {gen} · '
-        f'<a href="ip/index.html">Browse all {len(ips):,} IPs →</a></p></header>')
+        f'<a href="ip/index.html">Browse all {len(ips):,} IPs →</a> · <a href="families/index.html">Attacker families →</a></p></header>')
 body = (stats + "<main>"
         + card("Connections per hour (UTC)", timeline(), wide=True)
         + card("Top source IPs (all events)", bars(ips, link=link_ip))
@@ -305,8 +464,10 @@ body = (stats + "<main>"
         + card("Port-forward / proxy destinations", NOTE + bars(tun_ip, maxlen=40, unit=" IPs", sub=tun_s, sub_unit=" requests"))
         + card("Protocols", NOTE + bars(protos, unit=" IPs", sub=protos_s, sub_unit=" sessions"))
         + card("SSH client versions", NOTE + bars(clients, maxlen=50, unit=" IPs", sub=clients_s, sub_unit=" sessions"))
-        + card("SSH client fingerprints (hassh)", NOTE + bars(hassh, maxlen=34, unit=" IPs", sub=hassh_s, sub_unit=" sessions"))
+        + card("SSH client fingerprints (hassh)", NOTE + bars(hassh, maxlen=34, unit=" IPs", sub=hassh_s, sub_unit=" sessions", link=link_tool))
+        + card("Largest network families", '<p class="note">IPs from the same /24 block; small number = events.</p>'
+               + bars(net_size, maxlen=40, unit=" IPs", sub=net_events, sub_unit=" events", link=link_net))
         + card("Commands typed by attackers (links defanged)", bars(cmds, n=15, maxlen=90), wide=True)
         + "</main>")
 write(OUT, page("Honeypot dashboard", head, body, refresh=True))
-print(f"Wrote {OUT} + {len(summary_rows)} IP pages in {IP_DIR}: {len(events):,} events from {len(ips)} IPs")
+print(f"Wrote {OUT} + {len(summary_rows)} IP pages + {len(nets)} network / {len(tools)} tool families: {len(events):,} events from {len(ips)} IPs")
