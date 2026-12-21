@@ -7,6 +7,19 @@ OUT = sys.argv[2] if len(sys.argv) > 2 else "dashboard.html"
 OUT_DIR = os.path.dirname(os.path.abspath(OUT))
 IP_DIR = os.path.join(OUT_DIR, "ip")
 FAM_DIR = os.path.join(OUT_DIR, "families")
+INTEL = os.path.join(os.path.dirname(os.path.abspath(LOG_DIR)), "intel.json")
+
+RESEARCH_RDNS = {
+    "shodan.io": "Shodan", "censys-scanner.com": "Censys", "shadowserver.org": "Shadowserver",
+    "binaryedge.ninja": "BinaryEdge", "stretchoid.com": "Stretchoid", "internet-measurement.com": "Driftnet",
+    "onyphe.net": "Onyphe", "infrawat.ch": "Infrawatch", "mpi-inf.mpg.de": "Max Planck Institute",
+}
+RESEARCH_NETS = {
+    "139.19.117.128/25": "Max Planck Institute",
+}
+RESEARCH_STRINGS = {
+    "palo alto networks": "Palo Alto Networks", "censys": "Censys", "shadowserver": "Shadowserver",
+}
 MAX_SESSIONS_SHOWN = 100
 
 def clean(s, n=60):
@@ -96,7 +109,7 @@ header{padding:24px 28px 8px} h1{margin:0;font-size:22px} header p{margin:4px 0 
 main{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:16px;padding:12px 28px 32px}
 .card{background:var(--card);border-radius:10px;padding:16px 18px;min-width:0} .card.wide{grid-column:1/-1}
 h2{margin:0 0 12px;font-size:14px;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
-.row{display:grid;grid-template-columns:minmax(0,40%) 1fr 92px;gap:10px;align-items:center;margin:5px 0}
+.row{display:grid;grid-template-columns:minmax(0,45%) 1fr 92px;gap:10px;align-items:center;margin:5px 0}
 .lbl,.mono,td.m{font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
 .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} h1.mono{font-size:24px}
 .bar{background:var(--grid);border-radius:3px;height:10px} .bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
@@ -105,6 +118,9 @@ h2{margin:0 0 12px;font-size:14px;font-weight:600;color:var(--mut);text-transfor
 .tl rect{fill:var(--acc)} .tl text{fill:var(--mut);font-size:11px} .tl .glbl{fill:var(--acc);font-family:ui-monospace,Menlo,monospace;font-size:12px} .tl .grid{stroke:var(--grid);stroke-width:1}
 .tl{display:block;width:100%;max-width:1100px}
 a.tag{color:var(--acc)}
+.badge{display:inline-block;border-radius:4px;padding:0 6px;margin-left:4px;font:600 11px/1.6 system-ui,sans-serif;vertical-align:middle;white-space:nowrap}
+.badge.research{background:#24435a;color:#9fd3ff} .badge.tor{background:#43305a;color:#d4b3ff}
+h1 .badge{font-size:13px}
 table{width:100%;border-collapse:collapse} th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--grid);vertical-align:top}
 th{color:var(--mut);font-weight:600;font-size:12px} td.n{text-align:right;font-variant-numeric:tabular-nums}
 .ok{color:var(--ok);font-weight:600} .tag{display:inline-block;background:var(--grid);border-radius:4px;padding:1px 6px;margin:1px 2px;font-size:12px}
@@ -118,7 +134,7 @@ def page(title, header_html, body_html, refresh=False):
             f'<meta name="referrer" content="no-referrer"><title>{title}</title><style>{STYLE}</style></head>'
             f'<body>{header_html}{body_html}</body></html>')
 
-def bars(counter, n=10, maxlen=40, unit="", sub=None, sub_unit="", link=None):
+def bars(counter, n=10, maxlen=40, unit="", sub=None, sub_unit="", link=None, after=None):
     items = counter.most_common(n)
     if not items:
         return '<p class="empty">No data yet</p>'
@@ -130,6 +146,8 @@ def bars(counter, n=10, maxlen=40, unit="", sub=None, sub_unit="", link=None):
         href = link(label) if link else None
         if href:
             text = f'<a href="{href}">{text}</a>'
+        if after:
+            text += after(label)
         rows.append(f'<div class="row"><span class="lbl" title="{clean(label, 200)}">{text}</span>'
                     f'<span class="bar"><i style="width:{w}%"></i></span><span class="num">{v:,}{plural(unit, v)}'
                     + (f'<small>{sub[label]:,}{plural(sub_unit, sub[label])}</small>' if sub is not None else "")
@@ -183,6 +201,46 @@ def net_of(ip):
 net_slug = lambda n: "net-" + n.replace("/", "_").replace(":", "_").replace(".", "-")
 HASSH_RE = re.compile(r"^[0-9a-f]{32}$")
 
+try:
+    with open(INTEL) as f:
+        intel = json.load(f)
+except (OSError, ValueError):
+    intel = {}
+rdns = intel.get("rdns", {})
+tor = intel.get("tor", {})
+research_nets = [(ipaddress.ip_network(n), who) for n, who in RESEARCH_NETS.items()]
+
+def tags_for(ip, evs):
+    out = []
+    rec = rdns.get(ip) or {}
+    name = (rec.get("name") or "").lower()
+    if name and rec.get("verified"):
+        for suffix, who in RESEARCH_RDNS.items():
+            if name == suffix or name.endswith("." + suffix):
+                out.append(("research", who, f"verified reverse DNS: {name}"))
+                break
+    if not out:
+        a = ipaddress.ip_address(ip)
+        for net, who in research_nets:
+            if a.version == net.version and a in net:
+                out.append(("research", who, f"address block {net}"))
+                break
+    if not out:
+        for e in evs:
+            blob = " ".join(str(e.get(k, "")) for k in ("username", "password", "input", "version")).lower()
+            hit = next((who for s, who in RESEARCH_STRINGS.items() if s in blob), None)
+            if hit:
+                out.append(("research", hit, "identifies itself in its traffic"))
+                break
+    if ip in tor:
+        seen = sorted(tor[ip])
+        out.append(("tor", "Tor exit", f"on the Tor exit list {seen[0]}" + (f" → {seen[-1]}" if len(seen) > 1 else "")))
+    return out
+
+def badges(ip, prefix=""):
+    t = ipinfo.get(ip, {}).get("tags", [])
+    return "".join(f'<span class="badge {k}" title="{html.escape(why, quote=True)}">{html.escape(who)}</span>' for k, who, why in t)
+
 ipinfo = {}
 for ip, evs in by_src.items():
     if not ip_slug(ip):
@@ -196,6 +254,7 @@ for ip, evs in by_src.items():
         "first": evs[0]["timestamp"], "last": evs[-1]["timestamp"],
         "hassh": {e["hassh"] for e in evs if e.get("hassh") and HASSH_RE.match(str(e["hassh"]))},
         "proto": {e.get("protocol") for e in evs if e.get("protocol")},
+        "tags": tags_for(ip, evs),
     }
 
 nets = defaultdict(list)
@@ -299,9 +358,15 @@ def ip_page(ip, evs):
     lookups = (f'<a href="https://isc.sans.edu/ipinfo/{q}" target="_blank" rel="noopener noreferrer">DShield</a> · '
                f'<a href="https://www.abuseipdb.com/check/{q}" target="_blank" rel="noopener noreferrer">AbuseIPDB</a> · '
                f'<a href="https://viz.greynoise.io/ip/{q}" target="_blank" rel="noopener noreferrer">GreyNoise</a>')
+    rec = rdns.get(ip) or {}
+    host = ""
+    if rec.get("name"):
+        host = (f' · reverse DNS <span class="mono">{clean(rec["name"], 80)}</span>'
+                + ("" if rec.get("verified") else ' <span class="empty">(not forward-confirmed)</span>'))
+    why = "".join(f'<p class="note">{html.escape(who)}: {html.escape(w)}</p>' for k, who, w in ipinfo.get(ip, {}).get("tags", []))
     head = (f'<header><p><a href="../{html.escape(os.path.basename(OUT))}">← Dashboard</a> · <a href="index.html">All IPs</a></p>'
-            f'<h1 class="mono">{safe_ip}</h1><p>First seen {hhmm(evs[0]["timestamp"])} · last seen {hhmm(evs[-1]["timestamp"])} UTC · '
-            f'look up: {lookups}</p></header>')
+            f'<h1 class="mono">{safe_ip} {badges(ip)}</h1>{why}<p>First seen {hhmm(evs[0]["timestamp"])} · last seen {hhmm(evs[-1]["timestamp"])} UTC · '
+            f'look up: {lookups}{host}</p></header>')
     stats = stat_row([("Events", len(evs)), ("Sessions", len(sessions)), ("Login attempts", len(lg)),
                       ("Successful logins", len(ok)), ("Tunnel requests", sum(tunnels.values())),
                       ("Commands", sum(ccount.values()))])
@@ -326,7 +391,7 @@ for ip, evs in by_src.items():
 
 summary_rows.sort(reverse=True)
 rows = "".join(
-    f'<tr><td class="m"><a href="{slug}.html">{html.escape(ip)}</a></td><td class="n">{n:,}</td><td class="n">{lg:,}</td>'
+    f'<tr><td class="m"><a href="{slug}.html">{html.escape(ip)}</a> {badges(ip)}</td><td class="n">{n:,}</td><td class="n">{lg:,}</td>'
     f'<td class="n">{"<span class=ok>" + str(ok) + "</span>" if ok else 0}</td><td class="n">{tn}</td><td class="n">{cm}</td>'
     f'<td>{html.escape(pr)}</td><td class="m">{hhmm(a)}</td><td class="m">{hhmm(b)}</td></tr>'
     for n, ip, slug, lg, ok, tn, cm, pr, a, b in summary_rows)
@@ -386,7 +451,7 @@ def gantt(members):
 def member_table(members):
     rows = sorted(members, key=lambda ip: ipinfo[ip]["first"])
     body = "".join(
-        f'<tr><td class="m"><a href="../ip/{ip_slug(ip)}.html">{html.escape(ip)}</a></td><td class="n">{ipinfo[ip]["events"]:,}</td>'
+        f'<tr><td class="m"><a href="../ip/{ip_slug(ip)}.html">{html.escape(ip)}</a> {badges(ip)}</td><td class="n">{ipinfo[ip]["events"]:,}</td>'
         f'<td class="n">{ipinfo[ip]["logins"]:,}</td><td class="n">{"<span class=ok>" + str(ipinfo[ip]["ok"]) + "</span>" if ipinfo[ip]["ok"] else 0}</td>'
         f'<td class="n">{ipinfo[ip]["tun"]}</td><td>{html.escape(",".join(sorted(ipinfo[ip]["proto"])) or "—")}</td>'
         f'<td class="m">{hhmm(ipinfo[ip]["first"])}</td><td class="m">{hhmm(ipinfo[ip]["last"])}</td></tr>' for ip in rows)
@@ -466,6 +531,13 @@ link_ip = ip_href("ip/")
 link_net = lambda n: f"families/{net_slug(n)}.html" if n in nets else None
 link_tool = lambda h: f"families/hassh-{h}.html" if h in tools else None
 net_size = Counter({n: len(m) for n, m in nets.items()})
+kind_of = lambda ip: {k for k, _, _ in ipinfo.get(ip, {}).get("tags", [])}
+research_ips = {ip for ip in ipinfo if "research" in kind_of(ip)}
+tor_ips = {ip for ip in ipinfo if "tor" in kind_of(ip)}
+attack_ips = Counter({ip: c for ip, c in ips.items() if ip not in research_ips})
+attack_login_ips = Counter({ip: c for ip, c in login_ips.items() if ip not in research_ips})
+known = Counter({ip: ipinfo[ip]["events"] for ip in research_ips | tor_ips})
+after_ip = lambda ip: " " + badges(ip)
 net_events = Counter({n: sum(ipinfo[ip]["events"] for ip in m) for n, m in nets.items()})
 stats = stat_row([("Unique IPs", len(ips)), ("Sessions", len(seen)), ("Login attempts", len(logins)),
                   ("Successful logins", len(success)), ("Tunnel requests", len(tun)), ("Commands typed", sum(cmds.values()))])
@@ -473,8 +545,10 @@ head = (f'<header><h1>Honeypot dashboard</h1><p>Data {first} → {last} UTC · g
         f'<a href="ip/index.html">Browse all {len(ips):,} IPs →</a> · <a href="families/index.html">Attacker families →</a></p></header>')
 body = (stats + "<main>"
         + card("Connections per hour (UTC)", timeline(), wide=True)
-        + card("Top source IPs (all events)", bars(ips, link=link_ip))
-        + card("Top IPs by login attempts", bars(login_ips, link=link_ip))
+        + card("Top attacking IPs (all events)", '<p class="note">Known research scanners are left out; see “Known sources”.</p>'
+               + bars(attack_ips, link=link_ip, after=after_ip))
+        + card("Top IPs by login attempts", '<p class="note">Known research scanners are left out.</p>'
+               + bars(attack_login_ips, link=link_ip, after=after_ip))
         + card("Top usernames", NOTE_TRIES + bars(users, unit=" tries", sub=users_ip, sub_unit=" IPs"))
         + card("Top passwords", NOTE_TRIES + bars(pwds, unit=" tries", sub=pwds_ip, sub_unit=" IPs"))
         + card("Top username/password pairs (tries)", bars(pairs))
@@ -482,6 +556,9 @@ body = (stats + "<main>"
         + card("Protocols", NOTE + bars(protos, unit=" IPs", sub=protos_s, sub_unit=" sessions"))
         + card("SSH client versions", NOTE + bars(clients, maxlen=50, unit=" IPs", sub=clients_s, sub_unit=" sessions"))
         + card("SSH client fingerprints (hassh)", NOTE + bars(hassh, maxlen=34, unit=" IPs", sub=hassh_s, sub_unit=" sessions", link=link_tool))
+        + card(f"Known sources ({len(research_ips)} research · {len(tor_ips)} Tor exit)",
+               '<p class="note">Research scanners matched by verified reverse DNS, address block or self-identification; '
+               'Tor exits from the official exit list.</p>' + bars(known, n=20, link=link_ip, after=after_ip, unit=" events"))
         + card("Largest network families", '<p class="note">IPs from the same /24 block; small number = events.</p>'
                + bars(net_size, maxlen=40, unit=" IPs", sub=net_events, sub_unit=" events", link=link_net))
         + card("Commands typed by attackers (links defanged)", bars(cmds, n=15, maxlen=90), wide=True)
