@@ -154,26 +154,25 @@ def bars(counter, n=10, maxlen=40, unit="", sub=None, sub_unit="", link=None, af
     return "\n".join(rows)
 
 def timeline():
-    if not hours:
-        return '<p class="empty">No data yet</p>'
-    a = datetime.strptime(min(hours), "%Y-%m-%dT%H")
-    b = datetime.strptime(max(hours), "%Y-%m-%dT%H")
-    keys = []
-    while a <= b:
-        keys.append(a.strftime("%Y-%m-%dT%H")); a += timedelta(hours=1)
-    top = max(hours.values())
-    W, H, pad = 900, 180, 24
+    end = datetime.now(timezone.utc).replace(tzinfo=None, minute=0, second=0, microsecond=0)
+    keys = [(end - timedelta(hours=23 - i)).strftime("%Y-%m-%dT%H") for i in range(24)]
+    top = max([hours.get(k, 0) for k in keys] + [1])
+    W, H, pad = 900, 180, 34
     bw = (W - pad) / len(keys)
-    out = [f'<svg viewBox="0 0 {W} {H + 30}" class="tl" role="img" aria-label="Connections per hour">']
+    out = [f'<svg viewBox="0 0 {W} {H + 30}" class="tl" role="img" aria-label="Connections per hour, last 24 hours">']
     for i, k in enumerate(keys):
-        h = (H - 10) * hours.get(k, 0) / top
+        v = hours.get(k, 0)
+        h = (H - 10) * v / top
         x = pad + i * bw
         out.append(f'<rect x="{x + 1:.1f}" y="{H - h:.1f}" width="{max(bw - 2, 1):.1f}" height="{h:.1f}">'
-                   f'<title>{k}:00 UTC — {hours.get(k, 0)} connections</title></rect>')
-        if len(keys) <= 24 or i % max(1, len(keys) // 12) == 0:
+                   f'<title>{k}:00 UTC — {v} connections</title></rect>')
+        if i % 3 == 0 or i == len(keys) - 1:
             out.append(f'<text x="{x + bw / 2:.1f}" y="{H + 16}" text-anchor="middle">{k[11:13]}h</text>')
     out.append(f'<text x="0" y="12">{top}</text><text x="0" y="{H}">0</text></svg>')
-    return "\n".join(out)
+    quiet = sum(1 for k in keys[-6:] if not hours.get(k))
+    warn = ('<p class="note" style="color:var(--ok)">No connections in the last ' + str(quiet) +
+            ' hours — check that the honeypot is up and that logs are still being pulled.</p>') if quiet >= 3 else ""
+    return warn + "\n".join(out)
 
 card = lambda t, body, wide=False: f'<section class="card{" wide" if wide else ""}"><h2>{t}</h2>{body}</section>'
 stat_row = lambda pairs_: '<div class="stats">' + "".join(
@@ -457,6 +456,21 @@ def member_table(members):
     return ('<div class="scroll"><table><tr><th>IP</th><th class="n">Events</th><th class="n">Logins</th><th class="n">Success</th>'
             f'<th class="n">Tunnels</th><th>Proto</th><th>First seen</th><th>Last seen</th></tr>{body}</table></div>')
 
+def fam_kind(members):
+    tagged = [ipinfo[ip].get("tags", []) for ip in members]
+    who = Counter(w for t in tagged for k, w, _ in t if k == "research")
+    n_res = sum(1 for t in tagged if any(k == "research" for k, _, _ in t))
+    n_tor = sum(1 for t in tagged if any(k == "tor" for k, _, _ in t))
+    if n_res * 2 >= len(members):
+        return "research", who.most_common(1)[0][0], f"{n_res} of {len(members)} IPs are known research scanners"
+    if n_tor * 2 >= len(members):
+        return "tor", "Tor exits", f"{n_tor} of {len(members)} IPs are Tor exit relays"
+    return None
+
+def fam_badge(members):
+    k = fam_kind(members)
+    return f' <span class="badge {k[0]}" title="{html.escape(k[2], quote=True)}">{html.escape(k[1])}</span>' if k else ""
+
 def family_page(title, subtitle, members, extra_html):
     evs = [e for ip in members for e in by_src[ip]]
     lg = [e for e in evs if e.get("eventid") in ("cowrie.login.failed", "cowrie.login.success")]
@@ -466,7 +480,7 @@ def family_page(title, subtitle, members, extra_html):
     first_ = min(ipinfo[ip]["first"] for ip in members)
     last_ = max(ipinfo[ip]["last"] for ip in members)
     head = (f'<header><p><a href="../{html.escape(os.path.basename(OUT))}">← Dashboard</a> · <a href="index.html">All families</a> · '
-            f'<a href="../ip/index.html">All IPs</a></p><h1 class="mono">{title}</h1><p>{subtitle} · active {hhmm(first_)} → {hhmm(last_)} UTC</p></header>')
+            f'<a href="../ip/index.html">All IPs</a></p><h1 class="mono">{title}{fam_badge(members)}</h1><p>{subtitle} · active {hhmm(first_)} → {hhmm(last_)} UTC</p></header>')
     stats = stat_row([("IPs", len(members)), ("Events", len(evs)), ("Login attempts", len(lg)),
                       ("Successful logins", sum(ipinfo[ip]["ok"] for ip in members)),
                       ("Tunnel requests", sum(ipinfo[ip]["tun"] for ip in members))])
@@ -503,7 +517,7 @@ for h, members in tools.items():
 
 def fam_rows(items, href, label):
     return "".join(
-        f'<tr><td class="m"><a href="{href(k)}">{label(k)}</a></td><td class="n">{len(m)}</td>'
+        f'<tr><td class="m"><a href="{href(k)}">{label(k)}</a>{fam_badge(m)}</td><td class="n">{len(m)}</td>'
         f'<td class="n">{sum(ipinfo[ip]["events"] for ip in m):,}</td><td class="n">{sum(ipinfo[ip]["logins"] for ip in m):,}</td>'
         f'<td class="n">{sum(ipinfo[ip]["ok"] for ip in m)}</td><td class="n">{sum(ipinfo[ip]["tun"] for ip in m)}</td>'
         f'<td class="m">{hhmm(min(ipinfo[ip]["first"] for ip in m))}</td><td class="m">{hhmm(max(ipinfo[ip]["last"] for ip in m))}</td></tr>'
@@ -512,15 +526,33 @@ def fam_rows(items, href, label):
 FAM_HEAD = ('<tr><th>Family</th><th class="n">IPs</th><th class="n">Events</th><th class="n">Logins</th>'
             '<th class="n">Success</th><th class="n">Tunnels</th><th>First seen</th><th>Last seen</th></tr>')
 by_size = lambda d: sorted(d.items(), key=lambda kv: (-len(kv[1]), -sum(ipinfo[ip]["events"] for ip in kv[1])))
+is_research_fam = lambda m: (fam_kind(m) or ("",))[0] == "research"
+benign = lambda d: {k: m for k, m in d.items() if is_research_fam(m)}
+hostile = lambda d: {k: m for k, m in d.items() if not is_research_fam(m)}
+net_href, net_lbl = (lambda n: net_slug(n) + ".html"), html.escape
+tool_href, tool_lbl = (lambda h: "hassh-" + h + ".html"), (lambda h: h)
+
+def fam_table(d, href, lbl):
+    if not d:
+        return '<p class="empty">None</p>'
+    return f'<div class="scroll"><table>{FAM_HEAD}{fam_rows(by_size(d), href, lbl)}</table></div>'
+
 fam_head = (f'<header><p><a href="../{html.escape(os.path.basename(OUT))}">← Dashboard</a> · <a href="../ip/index.html">All IPs</a></p>'
-            f'<h1>Attacker families</h1><p>{len(nets)} network families · {len(tools)} tool families · generated {gen}</p></header>')
+            f'<h1>Attacker families</h1><p>{len(hostile(nets))} attacking network families · {len(hostile(tools))} attacking tool families · '
+            f'{len(benign(nets)) + len(benign(tools))} research-scanner families · generated {gen}</p></header>')
 fam_body = ('<main>'
             + card("Network families (same /24, or /48 for IPv6)",
                    '<p class="note">Several IPs from one address block usually means one operator renting neighbouring servers.</p>'
-                   f'<div class="scroll"><table>{FAM_HEAD}{fam_rows(by_size(nets), lambda n: net_slug(n) + ".html", html.escape)}</table></div>', wide=True)
+                   + fam_table(hostile(nets), net_href, net_lbl), wide=True)
             + card("Tool families (same hassh)",
                    '<p class="note">The same SSH client fingerprint on many IPs means the same attack tool, possibly the same botnet.</p>'
-                   f'<div class="scroll"><table>{FAM_HEAD}{fam_rows(by_size(tools), lambda h: "hassh-" + h + ".html", lambda h: h)}</table></div>', wide=True)
+                   + fam_table(hostile(tools), tool_href, tool_lbl), wide=True)
+            + card("Research scanners",
+                   '<p class="note">Families where at least half the IPs are known research scanners, kept separate so they '
+                   'don’t crowd out real attackers. Tor families stay in the lists above with a badge: Tor hides who is behind it, '
+                   'it doesn’t make the traffic harmless.</p>'
+                   + '<h2 style="margin-top:4px">Networks</h2>' + fam_table(benign(nets), net_href, net_lbl)
+                   + '<h2 style="margin-top:16px">Tools</h2>' + fam_table(benign(tools), tool_href, tool_lbl), wide=True)
             + '</main>')
 write(os.path.join(FAM_DIR, "index.html"), page("Attacker families — honeypot", fam_head, fam_body))
 
@@ -529,7 +561,7 @@ NOTE = '<p class="note">Ranked by how many different IPs did it; small number = 
 link_ip = ip_href("ip/")
 link_net = lambda n: f"families/{net_slug(n)}.html" if n in nets else None
 link_tool = lambda h: f"families/hassh-{h}.html" if h in tools else None
-net_size = Counter({n: len(m) for n, m in nets.items()})
+net_size = Counter({n: len(m) for n, m in nets.items() if not is_research_fam(m)})
 kind_of = lambda ip: {k for k, _, _ in ipinfo.get(ip, {}).get("tags", [])}
 research_ips = {ip for ip in ipinfo if "research" in kind_of(ip)}
 tor_ips = {ip for ip in ipinfo if "tor" in kind_of(ip)}
@@ -543,7 +575,7 @@ stats = stat_row([("Unique IPs", len(ips)), ("Sessions", len(seen)), ("Login att
 head = (f'<header><h1>Honeypot dashboard</h1><p>Data {first} → {last} UTC · generated {gen} · '
         f'<a href="ip/index.html">Browse all {len(ips):,} IPs →</a> · <a href="families/index.html">Attacker families →</a></p></header>')
 body = (stats + "<main>"
-        + card("Connections per hour (UTC)", timeline(), wide=True)
+        + card("Connections per hour — last 24 hours (UTC)", timeline(), wide=True)
         + card("Top attacking IPs (all events)", '<p class="note">Known research scanners are left out; see “Known sources”.</p>'
                + bars(attack_ips, link=link_ip, after=after_ip))
         + card("Top IPs by login attempts", '<p class="note">Known research scanners are left out.</p>'
@@ -555,7 +587,7 @@ body = (stats + "<main>"
         + card("Protocols", NOTE + bars(protos, unit=" IPs", sub=protos_s, sub_unit=" sessions"))
         + card("SSH client versions", NOTE + bars(clients, maxlen=50, unit=" IPs", sub=clients_s, sub_unit=" sessions"))
         + card("SSH client fingerprints (hassh)", NOTE + bars(hassh, maxlen=34, unit=" IPs", sub=hassh_s, sub_unit=" sessions", link=link_tool))
-        + card("Largest network families", '<p class="note">IPs from the same /24 block; small number = events.</p>'
+        + card("Largest attacking network families", '<p class="note">IPs from the same /24 block, research-scanner families left out; small number = events.</p>'
                + bars(net_size, maxlen=40, unit=" IPs", sub=net_events, sub_unit=" events", link=link_net))
         + card(f"Known sources ({len(research_ips)} research · {len(tor_ips)} Tor exit)",
                '<p class="note">Research scanners matched by verified reverse DNS, address block or self-identification; '
