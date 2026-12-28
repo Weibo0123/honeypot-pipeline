@@ -16,6 +16,8 @@ ip_connects = Counter()
 username_tries = Counter()
 password_tries = Counter()
 session_login  = Counter()
+day_connects = Counter()
+day_logins = Counter()
 bad = 0
 earliest_timestamp = "9999-12-31T23:59"
 latest_timestamp = "0000-01-01T00:00"
@@ -40,11 +42,14 @@ for filename in files:
             counts[eventid] += 1
             if eventid == "cowrie.session.connect":
                 ip_connects[ip] += 1
+                day_connects[timestamp.split("T")[0]] += 1
             if eventid == "cowrie.login.success" or eventid == "cowrie.login.failed":
                 username_tries[username] += 1
                 password_tries[password] += 1
                 password_ips[password].add(ip)
                 session_login[session] += 1
+                day_logins[timestamp.split("T")[0]] += 1
+
             if earliest_timestamp > timestamp:
                 earliest_timestamp = timestamp
             if latest_timestamp < timestamp:
@@ -80,6 +85,11 @@ for n, count in sorted(login_distribution.items()):
 print("\nTop 10 IPs by connection attempts:")
 for ip, n in ip_connects.most_common(10):
     print(n, ip)
+
+print("\nConnections and logins per day:")
+for day, n in sorted(day_connects.items()):
+    logins = day_logins.get(day, 0)
+    print(f"{day}: {n} connections, {logins} logins, ratio: {logins/n:.2f}" if n > 0 else f"{day}: {n} connections, {logins} logins, ratio: N/A")
 
 print(f"\nSessions: {len(session_sets)}")
 print(f"Unique IPs: {len(ip_sets)}")
