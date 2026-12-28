@@ -12,10 +12,12 @@ if len(files) == 0:
 
 
 counts = Counter()
+ip_connects = Counter()
+username_tries = Counter()
+password_tries = Counter()
 bad = 0
 earliest_timestamp = "9999-12-31T23:59"
 latest_timestamp = "0000-01-01T00:00"
-ip_connects = Counter()
 ip_sets = set()
 session_sets = set()
 for filename in files:
@@ -27,6 +29,8 @@ for filename in files:
                 eventid = event["eventid"]
                 ip = event["src_ip"]
                 session = event["session"]
+                username = event.get("username")
+                password = event.get("password")
             except (ValueError, KeyError, TypeError):
                 bad += 1
                 continue
@@ -34,6 +38,9 @@ for filename in files:
             counts[eventid] += 1
             if eventid == "cowrie.session.connect":
                 ip_connects[ip] += 1
+            if eventid == "cowrie.login.success" or eventid == "cowrie.login.failed":
+                username_tries[username] += 1
+                password_tries[password] += 1
             if earliest_timestamp > timestamp:
                 earliest_timestamp = timestamp
             if latest_timestamp < timestamp:
@@ -44,6 +51,14 @@ for filename in files:
 print("\nEvent counts:")
 for eid, n in counts.most_common():
     print(n, eid)
+
+print("\nTop 10 usernames by login attempts:")
+for username, n in username_tries.most_common(10):
+    print(n, username)
+
+print("\nTop 10 passwords by login attempts:")
+for password, n in password_tries.most_common(10):
+    print(n, repr(password))
 
 print("\nTop 10 IPs by connection attempts:")
 for ip, n in ip_connects.most_common(10):
