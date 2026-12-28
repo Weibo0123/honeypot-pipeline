@@ -15,6 +15,7 @@ counts = Counter()
 ip_connects = Counter()
 username_tries = Counter()
 password_tries = Counter()
+session_login  = Counter()
 bad = 0
 earliest_timestamp = "9999-12-31T23:59"
 latest_timestamp = "0000-01-01T00:00"
@@ -43,6 +44,7 @@ for filename in files:
                 username_tries[username] += 1
                 password_tries[password] += 1
                 password_ips[password].add(ip)
+                session_login[session] += 1
             if earliest_timestamp > timestamp:
                 earliest_timestamp = timestamp
             if latest_timestamp < timestamp:
@@ -51,6 +53,7 @@ for filename in files:
             ip_sets.add(ip)
 
 password_ip_counts = {password: len(ips) for password, ips in password_ips.items()}
+login_distribution = Counter(session_login.values())
 
 print("\nEvent counts:")
 for eid, n in counts.most_common():
@@ -67,6 +70,12 @@ for password, n in password_tries.most_common(10):
 print("\nTop 10 passwords by unique IPs:")
 for password, n in sorted(password_ip_counts.items(), key=lambda x: x[1], reverse=True)[:10]:
     print(n, repr(password))
+
+
+print("\nLogin distribution:")
+print(f"0 logins: {len(session_sets) - len(session_login)} sessions")
+for n, count in sorted(login_distribution.items()):
+    print(f"{n} logins: {count} sessions")
 
 print("\nTop 10 IPs by connection attempts:")
 for ip, n in ip_connects.most_common(10):
