@@ -8,16 +8,16 @@ if len(sys.argv) != 2:
 log_dir = sys.argv[1]
 files = glob.glob(f"{log_dir}/cowrie.json*")
 if len(files) == 0:
-    sys.exit("Usage: The directory is empty")
+    sys.exit(f"Error: no cowrie.json* files found in {log_dir}")
 
 
 counts = Counter()
 bad = 0
 earliest_timestamp = "9999-12-31T23:59"
 latest_timestamp = "0000-01-01T00:00"
+ip_connects = Counter()
 ip_sets = set()
 session_sets = set()
-
 for filename in files:
     with open(filename) as f:
         for line in f:
@@ -32,6 +32,8 @@ for filename in files:
                 continue
 
             counts[eventid] += 1
+            if eventid == "cowrie.session.connect":
+                ip_connects[ip] += 1
             if earliest_timestamp > timestamp:
                 earliest_timestamp = timestamp
             if latest_timestamp < timestamp:
@@ -39,12 +41,17 @@ for filename in files:
             session_sets.add(session)
             ip_sets.add(ip)
 
-
+print("\nEvent counts:")
 for eid, n in counts.most_common():
     print(n, eid)
 
-print(f"Sessions: {len(session_sets)}")
+print("\nTop 10 IPs by connection attempts:")
+for ip, n in ip_connects.most_common(10):
+    print(n, ip)
+
+print(f"\nSessions: {len(session_sets)}")
 print(f"Unique IPs: {len(ip_sets)}")
 print(f"Earliest: {earliest_timestamp}")
 print(f"Latest: {latest_timestamp}")
 print(f"Bad lines: {bad}")
+
