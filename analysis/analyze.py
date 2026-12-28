@@ -1,7 +1,7 @@
 import json
 import glob
-from collections import Counter
 import sys
+from collections import Counter, defaultdict
 
 if len(sys.argv) != 2:
     sys.exit("Usage: python3 analyze.py [Log Directory]")
@@ -20,6 +20,7 @@ earliest_timestamp = "9999-12-31T23:59"
 latest_timestamp = "0000-01-01T00:00"
 ip_sets = set()
 session_sets = set()
+password_ips = defaultdict(set)
 for filename in files:
     with open(filename) as f:
         for line in f:
@@ -41,12 +42,15 @@ for filename in files:
             if eventid == "cowrie.login.success" or eventid == "cowrie.login.failed":
                 username_tries[username] += 1
                 password_tries[password] += 1
+                password_ips[password].add(ip)
             if earliest_timestamp > timestamp:
                 earliest_timestamp = timestamp
             if latest_timestamp < timestamp:
                 latest_timestamp = timestamp
             session_sets.add(session)
             ip_sets.add(ip)
+
+password_ip_counts = {password: len(ips) for password, ips in password_ips.items()}
 
 print("\nEvent counts:")
 for eid, n in counts.most_common():
@@ -58,6 +62,10 @@ for username, n in username_tries.most_common(10):
 
 print("\nTop 10 passwords by login attempts:")
 for password, n in password_tries.most_common(10):
+    print(n, repr(password))
+
+print("\nTop 10 passwords by unique IPs:")
+for password, n in sorted(password_ip_counts.items(), key=lambda x: x[1], reverse=True)[:10]:
     print(n, repr(password))
 
 print("\nTop 10 IPs by connection attempts:")
