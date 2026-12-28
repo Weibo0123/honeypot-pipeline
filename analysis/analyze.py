@@ -24,6 +24,8 @@ latest_timestamp = "0000-01-01T00:00"
 ip_sets = set()
 session_sets = set()
 password_ips = defaultdict(set)
+session_hassh = {}
+
 for filename in files:
     with open(filename) as f:
         for line in f:
@@ -43,6 +45,8 @@ for filename in files:
             if eventid == "cowrie.session.connect":
                 ip_connects[ip] += 1
                 day_connects[timestamp.split("T")[0]] += 1
+            if eventid == "cowrie.client.kex":
+                session_hassh[session] = event.get("hassh")
             if eventid == "cowrie.login.success" or eventid == "cowrie.login.failed":
                 username_tries[username] += 1
                 password_tries[password] += 1
@@ -76,7 +80,6 @@ print("\nTop 10 passwords by unique IPs:")
 for password, n in sorted(password_ip_counts.items(), key=lambda x: x[1], reverse=True)[:10]:
     print(n, repr(password))
 
-
 print("\nLogin distribution:")
 print(f"0 logins: {len(session_sets) - len(session_login)} sessions")
 for n, count in sorted(login_distribution.items()):
@@ -90,6 +93,10 @@ print("\nConnections and logins per day:")
 for day, n in sorted(day_connects.items()):
     logins = day_logins.get(day, 0)
     print(f"{day}: {n} connections, {logins} logins, ratio: {logins/n:.2f}" if n > 0 else f"{day}: {n} connections, {logins} logins, ratio: N/A")
+
+print("\nTop 10 HASSH values:")
+for hassh, count in Counter(session_hassh.values()).most_common(10):
+    print(f"{count} sessions: {hassh}")
 
 print(f"\nSessions: {len(session_sets)}")
 print(f"Unique IPs: {len(ip_sets)}")
