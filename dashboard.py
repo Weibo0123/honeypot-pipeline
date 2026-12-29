@@ -8,6 +8,7 @@ OUT_DIR = os.path.dirname(os.path.abspath(OUT))
 IP_DIR = os.path.join(OUT_DIR, "ip")
 FAM_DIR = os.path.join(OUT_DIR, "families")
 INTEL = os.path.join(os.path.dirname(os.path.abspath(LOG_DIR)), "intel.json")
+STATS = os.path.join(os.path.dirname(os.path.abspath(LOG_DIR)), "stats.json")
 
 RESEARCH_RDNS = {
     "shodan.io": "Shodan", "censys-scanner.com": "Censys", "shadowserver.org": "Shadowserver",
@@ -35,12 +36,6 @@ def is_junk(s):
 def defang(s):
     s = re.sub(r"(?i)\bhttp(s?)://", r"hxxp\1://", str(s))
     return re.sub(r"(?<=[A-Za-z0-9])\.(?=[A-Za-z0-9-]+(?:[/:]|\s|$))", "[.]", s)
-
-def by_ip(pairs_iter):
-    sets = defaultdict(set)
-    for value, ip in pairs_iter:
-        sets[value].add(ip)
-    return Counter({v: len(s) for v, s in sets.items()})
 
 def ip_slug(ip):
     try:
@@ -73,29 +68,43 @@ if not events:
     sys.exit(f"No Cowrie events found in {LOG_DIR}")
 events.sort(key=lambda e: e["timestamp"])
 
-ips = Counter(e["src_ip"] for e in events)
-logins = [e for e in events if e.get("eventid") in ("cowrie.login.failed", "cowrie.login.success")]
-success = [e for e in logins if e["eventid"] == "cowrie.login.success"]
-users = Counter(str(e.get("username", "")) for e in logins)
-pwds = Counter(str(e.get("password", "")) for e in logins)
-pairs = Counter(f'{e.get("username","")}/{e.get("password","")}' for e in logins)
-login_ips = Counter(e["src_ip"] for e in logins)
-cmds = Counter(defang(e.get("input", "")) for e in events if e.get("eventid") == "cowrie.command.input")
-clients_s = Counter(ver(e) for e in events if e.get("version"))
-clients = by_ip((ver(e), e["src_ip"]) for e in events if e.get("version"))
-hassh_s = Counter(e["hassh"] for e in events if e.get("hassh"))
-hassh = by_ip((e["hassh"], e["src_ip"]) for e in events if e.get("hassh"))
-connects = [e for e in events if e.get("eventid") == "cowrie.session.connect"]
-seen = {e.get("session") for e in connects}
-protos_s = Counter(e.get("protocol", "?") for e in connects)
-protos = by_ip((e.get("protocol", "?"), e["src_ip"]) for e in connects)
-pwds_ip = by_ip((str(e.get("password", "")), e["src_ip"]) for e in logins)
-users_ip = by_ip((str(e.get("username", "")), e["src_ip"]) for e in logins)
-tun = [e for e in events if e.get("eventid") == "cowrie.direct-tcpip.request"]
-tun_s = Counter(tunnel_dst(e) for e in tun)
-tun_ip = by_ip((tunnel_dst(e), e["src_ip"]) for e in tun)
-hours = Counter(e["timestamp"][:13] for e in connects)
-first, last = hhmm(events[0]["timestamp"]), hhmm(events[-1]["timestamp"])
+try:
+    with open(STATS) as f:
+        data = json.load(f)
+except (OSError, ValueError) as ex:
+    sys.exit(f"Cannot read {STATS}: {ex}. Run analyze.py first.")
+if data["latest"] != events[-1]["timestamp"]:
+    print(f"warning: {STATS} does not match the logs (stats end {data['latest']}, logs end {events[-1]['timestamp']})")
+
+def regroup(counts, label):
+    out = Counter()
+    for k, v in counts.items():
+        out[label(k)] += v
+    return out
+
+event_counts = Counter(data["event_counts"])
+n_success = event_counts["cowrie.login.success"]
+n_logins = n_success + event_counts["cowrie.login.failed"]
+n_tunnels = event_counts["cowrie.direct-tcpip.request"]
+ips = Counter(data["ip_events"])
+login_ips = Counter(data["ip_logins"])
+users, users_ip = Counter(data["usernames"]), Counter(data["username_ip_counts"])
+pwds, pwds_ip = Counter(data["passwords"]), Counter(data["password_ip_counts"])
+pairs = Counter(data["pair_tries"])
+hassh_s, hassh = Counter(data["hassh_counts"]), Counter(data["hash_ips"])
+protos_s, protos = Counter(data["protocol_counts"]), Counter(data["protocol_ips"])
+tun_s, tun_ip = Counter(data["tunnel_counts"]), Counter(data["tunnel_ips"])
+cmds = regroup(data["command_counts"], defang)
+hours = Counter(data["hour_connects"])
+
+JUNK = "(binary junk)"
+version_label = lambda v: JUNK if is_junk(v) else v
+clients_s = regroup(data["version_counts"], version_label)
+clients = Counter({v: n for v, n in data["version_ips"].items() if not is_junk(v)})
+junk_ips = {e["src_ip"] for e in events if e.get("version") and is_junk(e["version"])}
+if junk_ips:
+    clients[JUNK] = len(junk_ips)
+first, last = hhmm(data["earliest"]), hhmm(data["latest"])
 gen = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 STYLE = """
@@ -570,8 +579,8 @@ attack_login_ips = Counter({ip: c for ip, c in login_ips.items() if ip not in re
 known = Counter({ip: ipinfo[ip]["events"] for ip in research_ips | tor_ips})
 after_ip = lambda ip: " " + badges(ip)
 net_events = Counter({n: sum(ipinfo[ip]["events"] for ip in m) for n, m in nets.items()})
-stats = stat_row([("Unique IPs", len(ips)), ("Sessions", len(seen)), ("Login attempts", len(logins)),
-                  ("Successful logins", len(success)), ("Tunnel requests", len(tun)), ("Commands typed", sum(cmds.values()))])
+stats = stat_row([("Unique IPs", data["unique_ips"]), ("Sessions", data["sessions"]), ("Login attempts", n_logins),
+                  ("Successful logins", n_success), ("Tunnel requests", n_tunnels), ("Commands typed", sum(cmds.values()))])
 head = (f'<header><h1>Honeypot dashboard</h1><p>Data {first} → {last} UTC · generated {gen} · '
         f'<a href="ip/index.html">Browse all {len(ips):,} IPs →</a> · <a href="families/index.html">Attacker families →</a></p></header>')
 body = (stats + "<main>"
