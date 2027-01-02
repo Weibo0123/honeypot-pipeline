@@ -17,6 +17,12 @@ RESEARCH_RDNS = {
 }
 RESEARCH_NETS = {
     "139.19.117.128/25": "Max Planck Institute",
+    "198.235.24.0/24": "Palo Alto Networks",
+    "205.210.31.0/24": "Palo Alto Networks",
+    "147.185.132.0/22": "Palo Alto Networks",
+    "147.185.136.0/22": "Palo Alto Networks",
+    "64.62.197.0/24": "Shadowserver",
+    "65.49.1.0/24": "Shadowserver",
 }
 RESEARCH_STRINGS = {
     "palo alto networks": "Palo Alto Networks", "censys": "Censys", "shadowserver": "Shadowserver",
